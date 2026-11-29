@@ -21,7 +21,7 @@ I motori sono dietro un'interfaccia comune (`TTSEngine`, `STTEngine`), quindi se
 
 ## Requisiti
 
-- Python **3.11, 3.12 o 3.13 a 64 bit** (consigliato 3.12). Versioni più nuove (es. 3.15) o Python a 32 bit non hanno ancora i pacchetti `onnxruntime` richiesti da Piper e l'installazione fallisce con `ResolutionImpossible`
+- Python **3.11–3.14 a 64 bit**. Versioni più nuove (es. 3.15) o Python a 32 bit non hanno ancora i pacchetti `onnxruntime` richiesti da Piper e l'installazione fallisce con `ResolutionImpossible`
 - Node.js 18+ (solo per compilare il frontend)
 - Internet al primo avvio, per scaricare voci e modelli da Hugging Face
 
@@ -30,7 +30,7 @@ I motori sono dietro un'interfaccia comune (`TTSEngine`, `STTEngine`), quindi se
 ```bash
 # Backend
 cd backend
-python -m venv .venv               # Windows con più Python installati: py -3.12 -m venv .venv
+python -m venv .venv               # Windows con più Python installati: py -3.14 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
