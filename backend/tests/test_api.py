@@ -136,3 +136,38 @@ def test_piper_engine_lists_catalog_and_local_voices(tmp_path):
     assert not voices["it_IT-paola-medium"].installed
     with pytest.raises(VoiceNotFound):
         engine.synthesize("ciao", "it_IT-paola-medium")
+
+
+def test_transcribe_cleans_up_temp_file_and_reports_errors(client):
+    seen = []
+
+    def boom(audio_path, **kwargs):
+        seen.append(Path(audio_path))
+        raise RuntimeError("out of memory")
+
+    client.stt.transcribe = boom
+    r = client.post("/api/stt", files={"file": ("a.mp3", make_wav())})
+    assert r.status_code == 500
+    assert "out of memory" in r.json()["detail"]
+    assert not seen[0].exists()
+
+
+def test_whisper_falls_back_to_cpu_when_cuda_libraries_missing(tmp_path):
+    from voicebox.stt.whisper_engine import WhisperEngine
+
+    class FakeModel:
+        def __init__(self, device):
+            self.device = device
+
+        def transcribe(self, path, **kwargs):
+            if self.device != "cpu":
+                raise RuntimeError("Library cublas64_12.dll is not found or cannot be loaded")
+            info = type("Info", (), {"language": "it", "language_probability": 1.0, "duration": 1.0})
+            seg = type("Seg", (), {"start": 0.0, "end": 1.0, "text": " ciao "})
+            return iter([seg]), info
+
+    engine = WhisperEngine(tmp_path, device="auto")
+    engine._load = lambda name: FakeModel(engine.device)
+    result = engine.transcribe(tmp_path / "a.wav")
+    assert result.text == "ciao"
+    assert engine.device == "cpu"

@@ -5,12 +5,15 @@ Models are downloaded from Hugging Face on first use into
 including the WebM/Opus produced by browser microphone recordings.
 """
 
+import logging
 import os
 import threading
 from pathlib import Path
 from typing import Optional
 
 from .base import Segment, Transcription
+
+logger = logging.getLogger(__name__)
 
 MODELS = [
     "tiny",
@@ -72,7 +75,25 @@ class WhisperEngine:
         model: Optional[str] = None,
         translate: bool = False,
     ) -> Transcription:
-        whisper = self._load(model or self.default_model)
+        name = model or self.default_model
+        try:
+            return self._run(self._load(name), audio_path, language, translate)
+        except RuntimeError as e:
+            # With device="auto" CTranslate2 picks the GPU whenever an NVIDIA
+            # driver is present, but fails mid-transcription if the CUDA
+            # libraries (cuBLAS/cuDNN) are missing. Fall back to the CPU.
+            if self.device == "cpu" or not any(
+                k in str(e).lower() for k in ("cuda", "cublas", "cudnn")
+            ):
+                raise
+            logger.warning("GPU transcription failed (%s); falling back to CPU", e)
+            with self._lock:
+                self.device = "cpu"
+                self._loaded.clear()
+            return self._run(self._load(name), audio_path, language, translate)
+
+    @staticmethod
+    def _run(whisper, audio_path: Path, language: Optional[str], translate: bool) -> Transcription:
         segments, info = whisper.transcribe(
             str(audio_path),
             language=language or None,

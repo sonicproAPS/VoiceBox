@@ -92,24 +92,28 @@ def create_app(
         translate: bool = Form(False),
     ):
         suffix = Path(file.filename or "").suffix[:10]
-        with tempfile.NamedTemporaryFile(suffix=suffix) as tmp:
+        # delete=False: on Windows a NamedTemporaryFile cannot be reopened by
+        # the decoder while we still hold it open.
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
             shutil.copyfileobj(file.file, tmp)
-            tmp.flush()
-            try:
-                result = stt.transcribe(
-                    Path(tmp.name), language=language or None, model=model or None,
-                    translate=translate,
-                )
-            except UnknownModel as e:
-                raise HTTPException(400, str(e))
-            except ModelUnavailable as e:
-                logger.exception("Whisper model unavailable")
-                raise HTTPException(502, str(e))
-            except Exception as e:
-                # PyAV raises a variety of errors for unreadable/corrupt audio.
-                if type(e).__module__.startswith("av"):
-                    raise HTTPException(400, f"Could not decode audio: {e}")
-                raise
+        try:
+            result = stt.transcribe(
+                Path(tmp.name), language=language or None, model=model or None,
+                translate=translate,
+            )
+        except UnknownModel as e:
+            raise HTTPException(400, str(e))
+        except ModelUnavailable as e:
+            logger.exception("Whisper model unavailable")
+            raise HTTPException(502, str(e))
+        except Exception as e:
+            # PyAV raises a variety of errors for unreadable/corrupt audio.
+            if type(e).__module__.startswith("av"):
+                raise HTTPException(400, f"Could not decode audio: {e}")
+            logger.exception("Transcription failed")
+            raise HTTPException(500, f"Transcription failed: {type(e).__name__}: {e}")
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
         return asdict(result)
 
     # --- Frontend -------------------------------------------------------
