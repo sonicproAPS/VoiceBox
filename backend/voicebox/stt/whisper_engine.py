@@ -5,6 +5,7 @@ Models are downloaded from Hugging Face on first use into
 including the WebM/Opus produced by browser microphone recordings.
 """
 
+import os
 import threading
 from pathlib import Path
 from typing import Optional
@@ -46,6 +47,9 @@ class WhisperEngine:
         with self._lock:
             model = self._loaded.get(name)
             if model is None:
+                # Windows without Developer Mode cannot create symlinks; the HF
+                # cache still works without them, so skip the noisy warning.
+                os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
                 from faster_whisper import WhisperModel
 
                 self.models_dir.mkdir(parents=True, exist_ok=True)
