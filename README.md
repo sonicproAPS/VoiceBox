@@ -46,6 +46,8 @@ uvicorn voicebox.main:app --port 8000
 
 Apri http://localhost:8000.
 
+**Su Windows**, dopo la prima installazione basta fare doppio clic su `avvia.bat`: attiva l'ambiente, avvia il server e apre il browser. Per averlo sul desktop: tasto destro su `avvia.bat` → *Mostra altre opzioni* → *Invia a* → *Desktop (crea collegamento)*.
+
 1. **Testo → Voce**: scegli una voce, premi *Scarica voce* la prima volta, poi *Genera audio*.
 2. **Voce → Testo**: carica un file audio/video o registra dal microfono, poi *Trascrivi*. Il primo utilizzo di un modello Whisper lo scarica (`small` ≈ 480 MB).
 
