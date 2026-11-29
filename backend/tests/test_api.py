@@ -171,3 +171,12 @@ def test_whisper_falls_back_to_cpu_when_cuda_libraries_missing(tmp_path):
     result = engine.transcribe(tmp_path / "a.wav")
     assert result.text == "ciao"
     assert engine.device == "cpu"
+
+
+def test_faster_whisper_can_decode_audio(tmp_path):
+    # Guards against PyAV releases that break faster-whisper's decoder.
+    from faster_whisper.audio import decode_audio
+
+    path = tmp_path / "a.wav"
+    path.write_bytes(make_wav(seconds=0.5))
+    assert decode_audio(str(path)).shape == (8000,)
