@@ -168,6 +168,7 @@ def test_whisper_falls_back_to_cpu_when_cuda_libraries_missing(tmp_path):
 
     engine = WhisperEngine(tmp_path, device="auto")
     engine._load = lambda name: FakeModel(engine.device)
+    (tmp_path / "a.wav").write_bytes(make_wav())
     result = engine.transcribe(tmp_path / "a.wav")
     assert result.text == "ciao"
     assert engine.device == "cpu"
@@ -180,3 +181,49 @@ def test_faster_whisper_can_decode_audio(tmp_path):
     path = tmp_path / "a.wav"
     path.write_bytes(make_wav(seconds=0.5))
     assert decode_audio(str(path)).shape == (8000,)
+
+
+def test_chunk_bounds_cut_at_silence():
+    import numpy as np
+
+    from voicebox.stt.whisper_engine import SAMPLE_RATE, chunk_bounds
+
+    sr = SAMPLE_RATE
+    audio = np.random.default_rng(0).uniform(-0.5, 0.5, 25 * sr).astype(np.float32)
+    audio[int(8.5 * sr) : int(8.6 * sr)] = 0  # silence inside the first search window
+    bounds = chunk_bounds(audio, chunk_seconds=10, search_seconds=3)
+    assert bounds[0][0] == 0 and bounds[-1][1] == len(audio)
+    assert all(a[1] == b[0] for a, b in zip(bounds, bounds[1:]))
+    assert 8.5 * sr <= bounds[0][1] <= 8.6 * sr
+    assert all(end - start <= 10 * sr for start, end in bounds)
+    assert chunk_bounds(audio[: 5 * sr], chunk_seconds=10) == [(0, 5 * sr)]
+
+
+def test_long_audio_is_transcribed_in_chunks_with_offsets(monkeypatch):
+    import numpy as np
+
+    from voicebox.stt import whisper_engine
+
+    calls = []
+
+    class FakeModel:
+        def transcribe(self, audio, language=None, **kwargs):
+            calls.append(language)
+            info = type("Info", (), {"language": "it", "language_probability": 0.9})
+            seg = type("Seg", (), {"start": 1.0, "end": 2.0, "text": " x "})
+            return iter([seg]), info
+
+    monkeypatch.setattr(whisper_engine, "CHUNK_SECONDS", 10)
+    monkeypatch.setattr(whisper_engine, "SEARCH_SECONDS", 3)
+    audio = np.zeros(25 * whisper_engine.SAMPLE_RATE, dtype=np.float32)
+    bounds = whisper_engine.chunk_bounds(audio)
+    result = whisper_engine.WhisperEngine._run(FakeModel(), audio, None, False)
+
+    assert len(bounds) > 1
+    # Language detected on the first chunk is reused for the next ones.
+    assert calls == [None] + ["it"] * (len(bounds) - 1)
+    assert [s.start for s in result.segments] == [
+        1.0 + start / whisper_engine.SAMPLE_RATE for start, _ in bounds
+    ]
+    assert result.language == "it" and result.language_probability == 0.9
+    assert result.duration == 25.0

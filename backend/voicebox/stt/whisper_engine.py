@@ -11,9 +11,19 @@ import threading
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
+
 from .base import Segment, Transcription
 
 logger = logging.getLogger(__name__)
+
+SAMPLE_RATE = 16000
+# Whisper computes features for the whole input at once, which needs several
+# GB of RAM for long recordings. Transcribe long audio in chunks instead.
+CHUNK_SECONDS = 300
+# Cut each chunk at the quietest point of this many seconds before its end, so
+# that words are not split in half.
+SEARCH_SECONDS = 10
 
 MODELS = [
     "tiny",
@@ -75,9 +85,12 @@ class WhisperEngine:
         model: Optional[str] = None,
         translate: bool = False,
     ) -> Transcription:
+        from faster_whisper.audio import decode_audio
+
+        audio = decode_audio(str(audio_path), sampling_rate=SAMPLE_RATE)
         name = model or self.default_model
         try:
-            return self._run(self._load(name), audio_path, language, translate)
+            return self._run(self._load(name), audio, language, translate)
         except RuntimeError as e:
             # With device="auto" CTranslate2 picks the GPU whenever an NVIDIA
             # driver is present, but fails mid-transcription if the CUDA
@@ -90,22 +103,54 @@ class WhisperEngine:
             with self._lock:
                 self.device = "cpu"
                 self._loaded.clear()
-            return self._run(self._load(name), audio_path, language, translate)
+            return self._run(self._load(name), audio, language, translate)
 
     @staticmethod
-    def _run(whisper, audio_path: Path, language: Optional[str], translate: bool) -> Transcription:
-        segments, info = whisper.transcribe(
-            str(audio_path),
-            language=language or None,
-            task="translate" if translate else "transcribe",
-            vad_filter=True,
-        )
-        # `segments` is a lazy generator: transcription happens while iterating.
-        result = [Segment(start=s.start, end=s.end, text=s.text.strip()) for s in segments]
+    def _run(whisper, audio: np.ndarray, language: Optional[str], translate: bool) -> Transcription:
+        result: list[Segment] = []
+        probability = 1.0
+        for start, end in chunk_bounds(audio):
+            segments, info = whisper.transcribe(
+                audio[start:end],
+                language=language or None,
+                task="translate" if translate else "transcribe",
+                vad_filter=True,
+            )
+            if not language:
+                # Detect once, on the first chunk, and keep it for the rest.
+                language, probability = info.language, info.language_probability
+            offset = start / SAMPLE_RATE
+            # `segments` is a lazy generator: transcription happens while iterating.
+            result += [
+                Segment(start=s.start + offset, end=s.end + offset, text=s.text.strip())
+                for s in segments
+            ]
         return Transcription(
             text=" ".join(s.text for s in result if s.text),
-            language=info.language,
-            language_probability=info.language_probability,
-            duration=info.duration,
+            language=language or "",
+            language_probability=probability,
+            duration=len(audio) / SAMPLE_RATE,
             segments=result,
         )
+
+
+def chunk_bounds(
+    audio: np.ndarray,
+    chunk_seconds: Optional[int] = None,
+    search_seconds: Optional[int] = None,
+) -> list[tuple[int, int]]:
+    """Split audio into chunks of at most `chunk_seconds`, cutting at silences."""
+    chunk = (chunk_seconds or CHUNK_SECONDS) * SAMPLE_RATE
+    search = (search_seconds or SEARCH_SECONDS) * SAMPLE_RATE
+    frame = SAMPLE_RATE // 50  # 20 ms
+    bounds = []
+    start = 0
+    while len(audio) - start > chunk:
+        window = audio[start + chunk - search : start + chunk]
+        frames = window[: len(window) // frame * frame].reshape(-1, frame)
+        quietest = int(np.argmin((frames**2).mean(axis=1)))
+        end = start + chunk - search + quietest * frame + frame // 2
+        bounds.append((start, end))
+        start = end
+    bounds.append((start, len(audio)))
+    return bounds
