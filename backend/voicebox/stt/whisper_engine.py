@@ -9,7 +9,7 @@ import logging
 import os
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 
@@ -99,13 +99,14 @@ class WhisperEngine:
         language: Optional[str] = None,
         model: Optional[str] = None,
         translate: bool = False,
+        progress: Optional[Callable[[float], None]] = None,
     ) -> Transcription:
         from faster_whisper.audio import decode_audio
 
         audio = decode_audio(str(audio_path), sampling_rate=SAMPLE_RATE)
         name = model or self.default_model
         try:
-            return self._run(self._load(name), audio, language, translate)
+            return self._run(self._load(name), audio, language, translate, progress)
         except RuntimeError as e:
             # With device="auto" CTranslate2 picks the GPU whenever an NVIDIA
             # driver is present, but fails mid-transcription if the CUDA
@@ -118,12 +119,19 @@ class WhisperEngine:
             with self._lock:
                 self.device = "cpu"
                 self._loaded.clear()
-            return self._run(self._load(name), audio, language, translate)
+            return self._run(self._load(name), audio, language, translate, progress)
 
     @staticmethod
-    def _run(whisper, audio: np.ndarray, language: Optional[str], translate: bool) -> Transcription:
+    def _run(
+        whisper,
+        audio: np.ndarray,
+        language: Optional[str],
+        translate: bool,
+        progress: Optional[Callable[[float], None]] = None,
+    ) -> Transcription:
         result: list[Segment] = []
         probability = 1.0
+        total = max(len(audio), 1)
         for start, end in chunk_bounds(audio):
             segments, info = whisper.transcribe(
                 audio[start:end],
@@ -136,10 +144,14 @@ class WhisperEngine:
                 language, probability = info.language, info.language_probability
             offset = start / SAMPLE_RATE
             # `segments` is a lazy generator: transcription happens while iterating.
-            result += [
-                Segment(start=s.start + offset, end=s.end + offset, text=s.text.strip())
-                for s in segments
-            ]
+            for s in segments:
+                result.append(
+                    Segment(start=s.start + offset, end=s.end + offset, text=s.text.strip())
+                )
+                if progress:
+                    progress(min((s.end + offset) * SAMPLE_RATE / total, 1.0))
+            if progress:
+                progress(end / total)
         return Transcription(
             text=" ".join(s.text for s in result if s.text),
             language=language or "",

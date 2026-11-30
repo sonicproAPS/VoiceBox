@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { listModels, transcribe, type Segment, type Transcription } from './api'
+import {
+  NotFoundError,
+  getTranscription,
+  listModels,
+  startTranscription,
+  type Segment,
+  type Transcription,
+  type TranscriptionJob,
+} from './api'
 import { STT_LANGUAGES, languageName } from './languages'
 
 interface AudioInput {
@@ -23,6 +31,27 @@ function toSrt(segments: Segment[]): string {
     .join('\n')
 }
 
+// The running job is remembered so that a page reload (or a tab the browser
+// put to sleep) picks the transcription up again instead of losing it.
+const JOB_KEY = 'voicebox.sttJob'
+
+function loadJobId(): string | null {
+  try {
+    return localStorage.getItem(JOB_KEY)
+  } catch {
+    return null
+  }
+}
+
+function storeJobId(id: string | null) {
+  try {
+    if (id) localStorage.setItem(JOB_KEY, id)
+    else localStorage.removeItem(JOB_KEY)
+  } catch {
+    // storage unavailable (private mode): the job just won't survive a reload
+  }
+}
+
 function saveText(content: string, filename: string) {
   const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }))
   const a = document.createElement('a')
@@ -39,10 +68,54 @@ export default function SpeechToText() {
   const [translate, setTranslate] = useState(false)
   const [input, setInput] = useState<AudioInput | null>(null)
   const [recording, setRecording] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [jobId, setJobId] = useState<string | null>(loadJobId)
+  const [job, setJob] = useState<TranscriptionJob | null>(null)
+  const [offline, setOffline] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState<Transcription | null>(null)
   const recorder = useRef<MediaRecorder | null>(null)
+  const busy = jobId !== null && job?.status !== 'done' && job?.status !== 'error'
+
+  useEffect(() => {
+    if (!jobId) return
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout>
+
+    async function poll() {
+      try {
+        const current = await getTranscription(jobId!)
+        if (stopped) return
+        setOffline(false)
+        setJob(current)
+        if (current.status === 'done') {
+          setResult(current.result)
+          return
+        }
+        if (current.status === 'error') {
+          setError(current.error ?? 'Trascrizione non riuscita')
+          storeJobId(null)
+          return
+        }
+      } catch (e) {
+        if (stopped) return
+        if (e instanceof NotFoundError) {
+          // The server was restarted and no longer knows this job.
+          setError('La trascrizione è stata interrotta (il server è stato riavviato). Riprova.')
+          storeJobId(null)
+          setJobId(null)
+          return
+        }
+        setOffline(true)
+      }
+      timer = setTimeout(poll, 1500)
+    }
+
+    poll()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [jobId])
 
   useEffect(() => {
     listModels()
@@ -58,6 +131,12 @@ export default function SpeechToText() {
   function selectAudio(blob: Blob, name: string) {
     setInput({ blob, name, url: URL.createObjectURL(blob) })
     setResult(null)
+    setError('')
+    if (!busy) {
+      storeJobId(null)
+      setJobId(null)
+      setJob(null)
+    }
   }
 
   async function startRecording() {
@@ -89,18 +168,20 @@ export default function SpeechToText() {
 
   async function onTranscribe() {
     if (!input) return
-    setBusy(true)
     setError('')
+    setResult(null)
     try {
-      setResult(await transcribe(input.blob, input.name, { language, model, translate }))
+      const started = await startTranscription(input.blob, input.name, { language, model, translate })
+      storeJobId(started.id)
+      setJob(started)
+      setJobId(started.id)
     } catch (e) {
       setError((e as Error).message)
-    } finally {
-      setBusy(false)
     }
   }
 
-  const baseName = input?.name.replace(/\.[^.]+$/, '') || 'trascrizione'
+  const fileName = input?.name ?? job?.filename
+  const baseName = fileName?.replace(/\.[^.]+$/, '') || 'trascrizione'
 
   return (
     <section className="panel">
@@ -153,9 +234,22 @@ export default function SpeechToText() {
 
       <div className="actions">
         <button className="primary" onClick={onTranscribe} disabled={!input || busy || recording}>
-          {busy ? 'Trascrizione… (il primo avvio scarica il modello)' : 'Trascrivi'}
+          {busy ? 'Trascrizione in corso…' : 'Trascrivi'}
         </button>
       </div>
+
+      {busy && job && (
+        <div className="progress">
+          <progress value={job.progress} max={1} />
+          <p className="hint">
+            {job.filename} — {job.status === 'queued' || job.progress === 0
+              ? 'preparazione (il primo utilizzo di un modello lo scarica)…'
+              : `${Math.floor(job.progress * 100)}%`}
+            {offline && ' · server non raggiungibile, riprovo…'}
+          </p>
+          <p className="hint">Puoi cambiare scheda o ricaricare la pagina: la trascrizione continua.</p>
+        </div>
+      )}
 
       {error && <p className="error">{error}</p>}
 

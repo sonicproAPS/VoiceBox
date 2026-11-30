@@ -10,13 +10,14 @@ if not exist "backend\.venv\Scripts\activate.bat" (
     exit /b 1
 )
 
-if not exist "frontend\dist\index.html" (
-    echo Compilo l'interfaccia...
-    pushd frontend
+rem Ricompila l'interfaccia a ogni avvio, cosi' dopo un "git pull" e' sempre aggiornata.
+echo Preparo l'interfaccia...
+pushd frontend
+if not exist "node_modules" (
     call npm install || goto :error
-    call npm run build || goto :error
-    popd
 )
+call npm run build >nul || goto :error
+popd
 
 call backend\.venv\Scripts\activate.bat
 cd backend

@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Protocol
+from typing import Callable, Optional, Protocol
 
 
 @dataclass(frozen=True)
@@ -30,4 +30,7 @@ class STTEngine(Protocol):
         language: Optional[str] = None,
         model: Optional[str] = None,
         translate: bool = False,
-    ) -> Transcription: ...
+        progress: Optional[Callable[[float], None]] = None,
+    ) -> Transcription:
+        """`progress`, if given, is called with the completed fraction (0..1)."""
+        ...

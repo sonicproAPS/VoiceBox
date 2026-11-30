@@ -4,8 +4,17 @@ import TextToSpeech from './TextToSpeech'
 
 type Tab = 'tts' | 'stt'
 
+// Reopen on the transcription tab if one was running before a page reload.
+function initialTab(): Tab {
+  try {
+    return localStorage.getItem('voicebox.sttJob') ? 'stt' : 'tts'
+  } catch {
+    return 'tts'
+  }
+}
+
 export default function App() {
-  const [tab, setTab] = useState<Tab>('tts')
+  const [tab, setTab] = useState<Tab>(initialTab)
 
   return (
     <main className="app">

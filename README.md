@@ -88,6 +88,8 @@ Altre voci Piper: l'elenco completo è su https://huggingface.co/rhasspy/piper-v
 | `POST` | `/api/tts` | JSON `{text, voice, speed}` → `audio/wav` |
 | `GET` | `/api/stt/models` | Modelli Whisper disponibili |
 | `POST` | `/api/stt` | multipart `file`, `language?`, `model?`, `translate?` → testo + segmenti con timestamp |
+| `POST` | `/api/stt/jobs` | come sopra, ma avvia la trascrizione in background e restituisce `{id, status, progress}` |
+| `GET` | `/api/stt/jobs/{id}` | stato, avanzamento (0–1) e, a fine lavoro, il risultato |
 
 Documentazione interattiva: http://localhost:8000/docs.
 

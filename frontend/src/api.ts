@@ -57,16 +57,33 @@ export async function listModels(): Promise<{ models: string[]; default: string 
   return (await check(await fetch('/api/stt/models'))).json()
 }
 
-export async function transcribe(
+export interface TranscriptionJob {
+  id: string
+  filename: string
+  status: 'queued' | 'running' | 'done' | 'error'
+  progress: number
+  result: Transcription | null
+  error: string | null
+}
+
+export class NotFoundError extends Error {}
+
+export async function startTranscription(
   audio: Blob,
   filename: string,
   options: { language?: string; model?: string; translate?: boolean },
-): Promise<Transcription> {
+): Promise<TranscriptionJob> {
   const form = new FormData()
   form.append('file', audio, filename)
   if (options.language) form.append('language', options.language)
   if (options.model) form.append('model', options.model)
   if (options.translate) form.append('translate', 'true')
-  const res = await fetch('/api/stt', { method: 'POST', body: form })
+  const res = await fetch('/api/stt/jobs', { method: 'POST', body: form })
+  return (await check(res)).json()
+}
+
+export async function getTranscription(id: string): Promise<TranscriptionJob> {
+  const res = await fetch(`/api/stt/jobs/${encodeURIComponent(id)}`)
+  if (res.status === 404) throw new NotFoundError('Job not found')
   return (await check(res)).json()
 }

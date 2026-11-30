@@ -47,8 +47,10 @@ class FakeSTT:
     def list_models(self):
         return ["tiny", "small"]
 
-    def transcribe(self, audio_path, language=None, model=None, translate=False):
+    def transcribe(self, audio_path, language=None, model=None, translate=False, progress=None):
         self.calls.append((Path(audio_path).read_bytes(), language, model, translate))
+        if progress:
+            progress(0.5)
         return Transcription(
             text="ciao mondo",
             language=language or "it",
@@ -227,3 +229,68 @@ def test_long_audio_is_transcribed_in_chunks_with_offsets(monkeypatch):
     ]
     assert result.language == "it" and result.language_probability == 0.9
     assert result.duration == 25.0
+
+
+def wait_for_job(client, job_id):
+    import time
+
+    for _ in range(200):
+        job = client.get(f"/api/stt/jobs/{job_id}").json()
+        if job["status"] in ("done", "error"):
+            return job
+        time.sleep(0.01)
+    raise AssertionError("job did not finish")
+
+
+def test_transcription_job(client):
+    audio = make_wav()
+    r = client.post(
+        "/api/stt/jobs",
+        files={"file": ("rec.mp3", audio)},
+        data={"language": "it", "model": "tiny"},
+    )
+    assert r.status_code == 200
+    started = r.json()
+    assert started["filename"] == "rec.mp3"
+    job = wait_for_job(client, started["id"])
+    assert job["status"] == "done"
+    assert job["progress"] == 1.0
+    assert job["result"]["text"] == "ciao mondo"
+    assert client.stt.calls == [(audio, "it", "tiny", False)]
+
+
+def test_transcription_job_error_and_cleanup(client):
+    seen = []
+
+    def boom(audio_path, **kwargs):
+        seen.append(Path(audio_path))
+        raise MemoryError("Unable to allocate")
+
+    client.stt.transcribe = boom
+    job = wait_for_job(client, client.post("/api/stt/jobs", files={"file": ("a.mp3", make_wav())}).json()["id"])
+    assert job["status"] == "error"
+    assert "MemoryError" in job["error"]
+    assert not seen[0].exists()
+
+
+def test_unknown_job_is_404(client):
+    assert client.get("/api/stt/jobs/nope").status_code == 404
+
+
+def test_whisper_reports_progress(monkeypatch):
+    import numpy as np
+
+    from voicebox.stt import whisper_engine
+
+    class FakeModel:
+        def transcribe(self, audio, **kwargs):
+            info = type("Info", (), {"language": "it", "language_probability": 0.9})
+            seg = type("Seg", (), {"start": 0.0, "end": 1.0, "text": "x"})
+            return iter([seg]), info
+
+    monkeypatch.setattr(whisper_engine, "CHUNK_SECONDS", 10)
+    monkeypatch.setattr(whisper_engine, "SEARCH_SECONDS", 3)
+    audio = np.zeros(25 * whisper_engine.SAMPLE_RATE, dtype=np.float32)
+    seen = []
+    whisper_engine.WhisperEngine._run(FakeModel(), audio, None, False, seen.append)
+    assert seen == sorted(seen) and seen[-1] == 1.0 and len(seen) > 2

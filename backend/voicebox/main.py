@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .config import Settings, get_settings
+from .jobs import JobManager
 from .stt import STTEngine
 from .stt.whisper_engine import ModelUnavailable, UnknownModel, WhisperEngine
 from .tts import TTSEngine
@@ -84,6 +85,28 @@ def create_app(
     def list_models():
         return {"models": stt.list_models(), "default": settings.whisper_model}
 
+    jobs = JobManager()
+
+    def save_upload(file: UploadFile) -> Path:
+        suffix = Path(file.filename or "").suffix[:10]
+        # delete=False: on Windows a NamedTemporaryFile cannot be reopened by
+        # the decoder while we still hold it open.
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            shutil.copyfileobj(file.file, tmp)
+        return Path(tmp.name)
+
+    def stt_error(e: Exception) -> HTTPException:
+        if isinstance(e, UnknownModel):
+            return HTTPException(400, str(e))
+        if isinstance(e, ModelUnavailable):
+            logger.error("Whisper model unavailable: %s", e)
+            return HTTPException(502, str(e))
+        # PyAV raises a variety of errors for unreadable/corrupt audio.
+        if type(e).__module__.startswith("av"):
+            return HTTPException(400, f"Could not decode audio: {e}")
+        logger.error("Transcription failed", exc_info=e)
+        return HTTPException(500, f"Transcription failed: {type(e).__name__}: {e}")
+
     @app.post("/api/stt")
     def transcribe(
         file: UploadFile = File(...),
@@ -91,30 +114,45 @@ def create_app(
         model: Optional[str] = Form(None),
         translate: bool = Form(False),
     ):
-        suffix = Path(file.filename or "").suffix[:10]
-        # delete=False: on Windows a NamedTemporaryFile cannot be reopened by
-        # the decoder while we still hold it open.
-        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-            shutil.copyfileobj(file.file, tmp)
+        """Synchronous transcription, for scripts. The UI uses /api/stt/jobs."""
+        path = save_upload(file)
         try:
             result = stt.transcribe(
-                Path(tmp.name), language=language or None, model=model or None,
-                translate=translate,
+                path, language=language or None, model=model or None, translate=translate
             )
-        except UnknownModel as e:
-            raise HTTPException(400, str(e))
-        except ModelUnavailable as e:
-            logger.exception("Whisper model unavailable")
-            raise HTTPException(502, str(e))
         except Exception as e:
-            # PyAV raises a variety of errors for unreadable/corrupt audio.
-            if type(e).__module__.startswith("av"):
-                raise HTTPException(400, f"Could not decode audio: {e}")
-            logger.exception("Transcription failed")
-            raise HTTPException(500, f"Transcription failed: {type(e).__name__}: {e}")
+            raise stt_error(e)
         finally:
-            Path(tmp.name).unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
         return asdict(result)
+
+    @app.post("/api/stt/jobs")
+    def start_transcription(
+        file: UploadFile = File(...),
+        language: Optional[str] = Form(None),
+        model: Optional[str] = Form(None),
+        translate: bool = Form(False),
+    ):
+        path = save_upload(file)
+        job = jobs.submit(
+            file.filename or "audio",
+            lambda progress: asdict(
+                stt.transcribe(
+                    path, language=language or None, model=model or None,
+                    translate=translate, progress=progress,
+                )
+            ),
+            on_error=lambda e: stt_error(e).detail,
+            cleanup=lambda: path.unlink(missing_ok=True),
+        )
+        return job.to_dict()
+
+    @app.get("/api/stt/jobs/{job_id}")
+    def get_transcription(job_id: str):
+        job = jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, "Job not found")
+        return job.to_dict()
 
     # --- Frontend -------------------------------------------------------
 
