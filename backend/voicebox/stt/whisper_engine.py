@@ -65,18 +65,33 @@ class WhisperEngine:
                 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
                 from faster_whisper import WhisperModel
 
+                # Keep a single model in memory: switching from "medium" to
+                # "small" must not leave both loaded.
+                self._loaded.clear()
                 self.models_dir.mkdir(parents=True, exist_ok=True)
                 try:
                     model = WhisperModel(
                         name,
                         device=self.device,
-                        compute_type="default",
+                        compute_type=self._compute_type(),
                         download_root=str(self.models_dir),
                     )
                 except Exception as e:
                     raise ModelUnavailable(f"Could not load Whisper model '{name}': {e}") from e
                 self._loaded[name] = model
             return model
+
+    def _compute_type(self) -> str:
+        # On CPU, int8 weights use ~4x less RAM than float32 and run faster,
+        # with practically the same accuracy.
+        if self.device == "cpu":
+            return "int8"
+        if self.device == "auto":
+            import ctranslate2
+
+            if ctranslate2.get_cuda_device_count() == 0:
+                return "int8"
+        return "default"
 
     def transcribe(
         self,
